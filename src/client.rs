@@ -289,9 +289,7 @@ impl Watch {
     }
 
     fn now_addresses() -> Vec<std::net::Ipv4Addr> {
-        let mut all: Vec<_> = discovery::interfaces().into_iter().map(|i| i.0).filter(|a| !a.is_loopback()).collect();
-        all.sort();
-        all
+        discovery::real_addresses()
     }
 
     fn changed(&mut self) -> bool {
@@ -644,10 +642,10 @@ mod tests {
     #[test]
     fn the_local_network_is_tried_before_tailscale_and_every_known_address_is_kept() {
         let mut cfg = Config(config::defaults());
-        cfg.set(key::ADDRESS, json!("100.80.122.125"));
-        cfg.set(key::SERVER_HOST, json!("100.80.122.125"));
-        cfg.set(key::KNOWN_HOSTS, json!(["100.80.122.125", "192.168.68.101", "desk.example.com"]));
-        assert_eq!(hosts(&cfg, &[]), ["192.168.68.101", "desk.example.com", "100.80.122.125"]);
+        cfg.set(key::ADDRESS, json!("100.64.0.7"));
+        cfg.set(key::SERVER_HOST, json!("100.64.0.7"));
+        cfg.set(key::KNOWN_HOSTS, json!(["100.64.0.7", "192.168.68.101", "desk.example.com"]));
+        assert_eq!(hosts(&cfg, &[]), ["192.168.68.101", "desk.example.com", "100.64.0.7"]);
     }
 
     #[test]
@@ -676,7 +674,7 @@ mod tests {
     #[test]
     fn nothing_answering_over_tailscale_says_its_access_rules_may_block_the_port() {
         let timed = |h: &str| (h.to_string(), 24810, "connection timed out".to_string());
-        let said = trouble(&[timed("192.168.68.101"), timed("100.80.122.125")], "desktop");
+        let said = trouble(&[timed("192.168.68.101"), timed("100.64.0.7")], "desktop");
         assert!(said.contains("Tailscale's access rules") && said.contains("24810"), "{said}");
         assert!(trouble(&[timed("192.168.68.101")], "desktop").contains("firewall"));
         let refused = [("10.0.0.2".to_string(), 24810, "Connection refused".to_string())];

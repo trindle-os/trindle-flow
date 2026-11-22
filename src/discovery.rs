@@ -43,6 +43,20 @@ pub fn machine_name() -> String {
 }
 
 pub fn interfaces() -> Vec<(Ipv4Addr, Ipv4Addr, Option<Ipv4Addr>)> {
+    named_interfaces().into_iter().map(|(_, a, m, b)| (a, m, b)).collect()
+}
+
+pub fn real_addresses() -> Vec<Ipv4Addr> {
+    let mut all: Vec<Ipv4Addr> = named_interfaces().into_iter().filter(|(n, a, _, _)| !virtual_name(n) && !a.is_loopback()).map(|i| i.1).collect();
+    all.sort();
+    all
+}
+
+fn virtual_name(name: &str) -> bool {
+    ["docker", "br-", "virbr", "incusbr", "lxdbr", "podman", "cni", "flannel", "tun", "tap"].iter().any(|p| name.starts_with(p)) || name.contains("veth")
+}
+
+fn named_interfaces() -> Vec<(String, Ipv4Addr, Ipv4Addr, Option<Ipv4Addr>)> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `head` with a list it allocated, or fails and
@@ -68,7 +82,9 @@ pub fn interfaces() -> Vec<(Ipv4Addr, Ipv4Addr, Option<Ipv4Addr>)> {
         let up = ifa.ifa_flags & (libc::IFF_UP as u32) != 0;
         if let (true, Some(a), Some(m)) = (up, v4(ifa.ifa_addr), v4(ifa.ifa_netmask)) {
             let b = if ifa.ifa_flags & (libc::IFF_BROADCAST as u32) != 0 { v4(ifa.ifa_ifu) } else { None };
-            out.push((a, m, b));
+            // SAFETY: ifa_name is a NUL-terminated name owned by the list, alive until freeifaddrs.
+            let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
+            out.push((name, a, m, b));
         }
         cur = ifa.ifa_next;
     }
@@ -375,6 +391,16 @@ impl Drop for Responder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn containers_vms_and_vpn_tunnels_are_not_the_computers_own_network() {
+        for name in ["docker0", "br-1a2b3c", "veth12ab", "bitty-veth0", "virbr0", "incusbr0", "tun0", "podman1"] {
+            assert!(virtual_name(name), "{name}");
+        }
+        for name in ["wlp1s0", "eno1", "enp3s0", "tailscale0", "wlan0"] {
+            assert!(!virtual_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_local_and_tailscale_sources_may_connect() {

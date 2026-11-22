@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.10 (22 November 2026)
+
+- A container, virtual machine or VPN tunnel starting or stopping no longer makes Flow drop a working link. Only a change to this computer's own network addresses, or waking from sleep, does.
+
 ## 2.6.9 (22 November 2026)
 
 - Flow now keeps every address that has worked for the other computer and tries the local network first, then Tailscale, so one address that stops answering no longer holds it up.
