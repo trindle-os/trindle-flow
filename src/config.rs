@@ -63,6 +63,7 @@ pub mod key {
     pub const TOKENS: &str = "tokens";
     pub const DROP_ID: &str = "drop_id";
     pub const DROPPED: &str = "dropped";
+    pub const KNOWN_HOSTS: &str = "known_hosts";
     pub const POINTER_SPEED: &str = "pointer_speed";
     pub const DISCOVERY: &str = "discovery";
     pub const SHARE_CLIPBOARD: &str = "share_clipboard";
@@ -101,6 +102,7 @@ pub fn defaults() -> Map<String, Value> {
         (key::TOKENS): {},
         (key::DROP_ID): "",
         (key::DROPPED): [],
+        (key::KNOWN_HOSTS): [],
         (key::POINTER_SPEED): 1.0,
         (key::DISCOVERY): true,
         (key::SHARE_CLIPBOARD): true,

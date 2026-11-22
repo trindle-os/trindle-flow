@@ -181,7 +181,8 @@ fn status_line(state: &Value) -> String {
                 .to_string(),
         }
     } else {
-        format!("Looking for {who}.")
+        let trouble = state[status::key::TROUBLE].as_str().map(|t| plain(t, 200)).filter(|t| !t.is_empty());
+        format!("Looking for {who}.{}", trouble.map(|t| format!(" {t}")).unwrap_or_default())
     };
     if running && state[status::key::CONTROL].as_bool() == Some(false) {
         body.push_str(" To let the other computer use this one, allow Flow to control your keyboard, mouse and clipboard in Settings, Permissions.");

@@ -21,6 +21,8 @@ use crate::{page, pairing, screen, status, tls};
 const RECONNECT: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(15);
 const PUBLISH_EVERY: Duration = Duration::from_secs(2);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+const KNOWN_HOSTS: usize = 6;
 const LINKED_CHECK: Duration = Duration::from_secs(1);
 
 struct Shared {
@@ -31,6 +33,7 @@ struct Shared {
     receiver: Mutex<files::Receiver>,
     clipboard: clipboard::Watcher,
     identity_changed: AtomicBool,
+    trouble: Mutex<String>,
     walked: std::sync::atomic::AtomicU64,
 }
 
@@ -83,6 +86,7 @@ pub fn run(running: Arc<AtomicBool>, log: Log) -> Result<(), crate::Stop> {
         receiver: Mutex::new(files::Receiver::new(log.clone())),
         clipboard,
         identity_changed: AtomicBool::new(false),
+        trouble: Mutex::new(String::new()),
         walked: std::sync::atomic::AtomicU64::new(0),
     });
     let seeker = Arc::new(seeker);
@@ -140,9 +144,17 @@ fn keep_published(me: &Arc<Shared>, seeker: &Arc<Option<Seeker>>, running: &Arc<
 
 fn stay_linked(me: &Arc<Shared>, seeker: &Arc<Option<Seeker>>, running: &AtomicBool) -> Result<(), crate::Stop> {
     let mut last_said = String::new();
+    let (mut watch, mut failures, mut moved) = (Watch::new(), 0u32, false);
     while running.load(Ordering::Relaxed) {
         if me.cfg().controls() {
             break;
+        }
+        if moved {
+            failures = 0;
+            if let Some(link) = me.link() {
+                (me.log)("this computer slept or changed network, so the link is made again".into());
+                link.close();
+            }
         }
         if me.remote.as_ref().is_some_and(Remote::lost) {
             if let Some(link) = me.link() {
@@ -157,15 +169,19 @@ fn stay_linked(me: &Arc<Shared>, seeker: &Arc<Option<Seeker>>, running: &AtomicB
         if me.link().is_none() {
             match session(me, seeker.as_ref().as_ref()) {
                 Err(e) if e != last_said => {
+                    failures += 1;
                     (me.log)(format!("Not connected: {e}{} Trying again.", if e.ends_with('.') { "" } else { "." }));
                     last_said = e;
                 }
-                Err(_) => {}
-                Ok(()) => last_said.clear(),
+                Err(_) => failures += 1,
+                Ok(()) => {
+                    failures = 0;
+                    last_said.clear();
+                }
             }
             publish(me, seeker.as_ref().as_ref());
         }
-        std::thread::sleep(if me.link().is_some() { LINKED_CHECK } else { RECONNECT });
+        moved = pause(if me.link().is_some() { LINKED_CHECK } else { retry_wait(failures) }, running, &mut watch);
     }
     Ok(())
 }
@@ -196,6 +212,7 @@ json!({"id": f["id"], "name": f.get("name").unwrap_or(&f["host"]), "host": f["ho
         (status::key::SERVER): cfg.str(key::SERVER_HOST),
         (status::key::SERVER_NAME): cfg.str(key::SERVER_NAME),
         (status::key::IDENTITY_CHANGED): me.identity_changed.load(Ordering::Relaxed),
+        (status::key::TROUBLE): me.trouble.lock().map(|t| t.clone()).unwrap_or_default(),
         (status::key::CLIPBOARD): me.clipboard.get().and_then(|c| c.route.lock().ok().map(|r| r.clone())),
         (status::key::CONTROL): me.remote.is_some(),
         (status::key::FOUND): found,
@@ -213,12 +230,92 @@ fn find_hosts(cfg: &Config, servers: &[Value]) -> Vec<(String, u16)> {
         .take(if wanted.is_empty() { 1 } else { usize::MAX })
         .filter_map(|e| Some((e["host"].as_str()?.to_string(), port(e))))
         .collect();
-    for host in [cfg.str(key::ADDRESS), cfg.str(key::SERVER_HOST)] {
+    let typed = [cfg.str(key::ADDRESS), cfg.str(key::SERVER_HOST)];
+    for host in typed.into_iter().chain(known_hosts(cfg)) {
         if !host.is_empty() && !hosts.iter().any(|(h, _)| *h == host) {
             hosts.push((host, own));
         }
     }
+    hosts.sort_by_key(|(h, _)| on_tailscale(h));
     hosts
+}
+
+fn on_tailscale(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.octets()[0] == 100 && a.octets()[1] & 0xC0 == 64)
+}
+
+fn known_hosts(cfg: &Config) -> Vec<String> {
+    let list = cfg.0.get(key::KNOWN_HOSTS).and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(Value::as_str).filter(|h| !h.is_empty() && h.len() <= 100).take(KNOWN_HOSTS).map(String::from).collect()
+}
+
+fn remembered(known: &[String], host: &str) -> Vec<String> {
+    std::iter::once(host.to_string()).chain(known.iter().filter(|h| *h != host).cloned()).take(KNOWN_HOSTS).collect()
+}
+
+fn retry_wait(failures: u32) -> Duration {
+    (RECONNECT * (1u32 << failures.min(5))).min(BACKOFF_MAX)
+}
+
+fn trouble(failed: &[(String, u16, String)], who: &str) -> String {
+    let all = |what: &str| !failed.is_empty() && failed.iter().all(|f| f.2.contains(what));
+    let port = failed.first().map_or(0, |f| f.1);
+    if all("timed out") {
+        if failed.iter().any(|f| on_tailscale(&f.0)) {
+            format!("Nothing answered over Tailscale on port {port}. Tailscale's access rules may be blocking it.")
+        } else {
+            format!("Nothing answered on port {port}. A firewall may be blocking it.")
+        }
+    } else if all("refused") {
+        format!("{who} is not listening on port {port}. Check that Flow is running there.")
+    } else {
+        String::new()
+    }
+}
+
+fn slept(wall: Duration, awake: Duration) -> bool {
+    wall > awake + Duration::from_secs(5)
+}
+
+struct Watch {
+    wall: std::time::SystemTime,
+    awake: Instant,
+    addresses: Vec<std::net::Ipv4Addr>,
+}
+
+impl Watch {
+    fn new() -> Watch {
+        Watch { wall: std::time::SystemTime::now(), awake: Instant::now(), addresses: Watch::now_addresses() }
+    }
+
+    fn now_addresses() -> Vec<std::net::Ipv4Addr> {
+        let mut all: Vec<_> = discovery::interfaces().into_iter().map(|i| i.0).filter(|a| !a.is_loopback()).collect();
+        all.sort();
+        all
+    }
+
+    fn changed(&mut self) -> bool {
+        let next = Watch::new();
+        let wall = next.wall.duration_since(self.wall).unwrap_or_default();
+        let moved = slept(wall, next.awake.duration_since(self.awake)) || next.addresses != self.addresses;
+        *self = next;
+        moved
+    }
+}
+
+fn pause(wait: Duration, running: &AtomicBool, watch: &mut Watch) -> bool {
+    let end = Instant::now() + wait;
+    while running.load(Ordering::Relaxed) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(LINKED_CHECK));
+        if watch.changed() {
+            return true;
+        }
+    }
+    false
 }
 
 enum Greet {
@@ -245,10 +342,12 @@ fn session(me: &Arc<Shared>, seeker: Option<&Seeker>) -> Result<(), String> {
     let found = seeker.map(|s| s.found(Some("server"))).unwrap_or_default();
     let hosts = find_hosts(&me.cfg(), &found);
     let mut why = String::from("No other computer found yet.");
+    let mut failed = Vec::new();
     for (i, (host, port)) in hosts.iter().enumerate() {
         let (stream, actual) = match tls::connect(host, *port, Duration::from_secs(10)) {
             Ok(c) => c,
             Err(e) => {
+                failed.push((host.clone(), *port, e.clone()));
                 why = e;
                 continue;
             }
@@ -258,9 +357,19 @@ fn session(me: &Arc<Shared>, seeker: Option<&Seeker>) -> Result<(), String> {
             why = format!("{host} is not the computer you paired with.");
             continue;
         }
-        return session_with(me, seeker, stream, host, &actual);
+        let done = session_with(me, seeker, stream, host, &actual);
+        set_trouble(me, String::new());
+        return done;
     }
+    let who = Some(me.cfg().str(key::SERVER_NAME)).filter(|n| !n.is_empty()).unwrap_or_else(|| "The other computer".into());
+    set_trouble(me, trouble(&failed, &page::plain(&who, 40)));
     Err(why)
+}
+
+fn set_trouble(me: &Shared, words: String) {
+    if let Ok(mut t) = me.trouble.lock() {
+        *t = words;
+    }
 }
 
 fn session_with(me: &Arc<Shared>, seeker: Option<&Seeker>, mut stream: tls::ClientStream, host: &str, actual: &str) -> Result<(), String> {
@@ -419,6 +528,13 @@ fn accept_hello(me: &Shared, body: &[u8], host: &str, fingerprint: &str) {
             }
         }
     }
+    let known = known_hosts(&me.cfg());
+    if known.first().map(String::as_str) != Some(host) {
+        let fresh = config::set_value(key::KNOWN_HOSTS, json!(remembered(&known, host)));
+        if let Ok(mut c) = me.cfg.write() {
+            *c = fresh;
+        }
+    }
     let paired = changed.iter().any(|(k, _)| *k == key::TOKEN);
     for (name, value) in changed {
         let fresh = config::set_value(name, json!(value));
@@ -526,19 +642,64 @@ mod tests {
     }
 
     #[test]
+    fn the_local_network_is_tried_before_tailscale_and_every_known_address_is_kept() {
+        let mut cfg = Config(config::defaults());
+        cfg.set(key::ADDRESS, json!("100.80.122.125"));
+        cfg.set(key::SERVER_HOST, json!("100.80.122.125"));
+        cfg.set(key::KNOWN_HOSTS, json!(["100.80.122.125", "192.168.68.101", "desk.example.com"]));
+        assert_eq!(hosts(&cfg, &[]), ["192.168.68.101", "desk.example.com", "100.80.122.125"]);
+    }
+
+    #[test]
+    fn a_remembered_address_moves_to_the_front_once_and_only_a_few_are_kept() {
+        let known: Vec<String> = (1..=6).map(|n| format!("10.0.0.{n}")).collect();
+        let next = remembered(&known, "10.0.0.4");
+        assert_eq!(next.len(), 6);
+        assert_eq!(&next[..2], ["10.0.0.4", "10.0.0.1"]);
+        assert_eq!(remembered(&known, "10.0.0.9").len(), 6);
+    }
+
+    #[test]
+    fn the_wait_between_tries_grows_and_stops_at_a_minute() {
+        assert_eq!(retry_wait(0), Duration::from_secs(3));
+        assert_eq!(retry_wait(2), Duration::from_secs(12));
+        assert_eq!(retry_wait(5), Duration::from_secs(60));
+        assert_eq!(retry_wait(500), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_sleep_is_told_from_the_clock_running_on_while_awake_time_did_not() {
+        assert!(slept(Duration::from_secs(900), Duration::from_secs(2)));
+        assert!(!slept(Duration::from_secs(3), Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn nothing_answering_over_tailscale_says_its_access_rules_may_block_the_port() {
+        let timed = |h: &str| (h.to_string(), 24810, "connection timed out".to_string());
+        let said = trouble(&[timed("192.168.68.101"), timed("100.80.122.125")], "desktop");
+        assert!(said.contains("Tailscale's access rules") && said.contains("24810"), "{said}");
+        assert!(trouble(&[timed("192.168.68.101")], "desktop").contains("firewall"));
+        let refused = [("10.0.0.2".to_string(), 24810, "Connection refused".to_string())];
+        assert!(trouble(&refused, "desktop").contains("not listening"));
+        assert_eq!(trouble(&[], "desktop"), "");
+    }
+
+    #[test]
     fn the_distance_moved_counts_only_the_pointer_and_ignores_direction() {
         assert_eq!(travelled(&[(proto::EV_REL, proto::REL_X, -3), (proto::EV_REL, proto::REL_Y, 4), (crate::proto::EV_KEY, 30, 1)]), 7);
         assert_eq!(travelled(&[]), 0);
     }
 
     #[test]
-    fn the_typed_address_comes_before_the_last_one_used() {
+    fn the_typed_address_and_the_last_one_used_are_both_tried_local_network_first() {
         let mut cfg = Config(config::defaults());
         assert!(hosts(&cfg, &[]).is_empty());
         cfg.set(key::SERVER_HOST, json!("192.168.1.20"));
         assert_eq!(hosts(&cfg, &[]), ["192.168.1.20"]);
+        cfg.set(key::ADDRESS, json!("172.16.0.7"));
+        assert_eq!(hosts(&cfg, &[]), ["172.16.0.7", "192.168.1.20"]);
         cfg.set(key::ADDRESS, json!("100.64.0.7"));
-        assert_eq!(hosts(&cfg, &[]), ["100.64.0.7", "192.168.1.20"]);
+        assert_eq!(hosts(&cfg, &[]), ["192.168.1.20", "100.64.0.7"]);
     }
 
     #[test]
@@ -582,6 +743,7 @@ mod tests {
             receiver: Mutex::new(files::Receiver::new(log.clone())),
             clipboard: clipboard::Watcher::new(mpsc::channel().0, &log),
             identity_changed: AtomicBool::new(false),
+            trouble: Mutex::new(String::new()),
             walked: std::sync::atomic::AtomicU64::new(0),
         };
         assert!(may_greet(&me, None, "10.0.0.2", "bb").unwrap_err().contains("Desk is not the computer it was"));

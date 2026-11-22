@@ -22,6 +22,7 @@ pub mod key {
     pub const IDENTITY_CHANGED: &str = "identity_changed";
     pub const CLIPBOARD: &str = "clipboard";
     pub const CONTROL: &str = "control";
+    pub const TROUBLE: &str = "trouble";
     pub const OFF: &str = "off";
 }
 

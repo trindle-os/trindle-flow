@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.9 (22 November 2026)
+
+- Flow now keeps every address that has worked for the other computer and tries the local network first, then Tailscale, so one address that stops answering no longer holds it up.
+- After the computer sleeps, or its network changes, Flow makes the link again at once. When nothing answers it waits longer between tries, up to a minute, instead of trying every three seconds for ever.
+- When every address times out or is refused, Flow says why in its status in plain words. Over Tailscale it says that Tailscale's access rules may be blocking the port.
+
 ## 2.6.8 (20 November 2026)
 
 - The log now says where the pointer left one computer, where it landed on the other, how far it moved there, and the push that sent it back. This is to find why crossing from one screen to the other can need a long move. Nothing else has changed.
