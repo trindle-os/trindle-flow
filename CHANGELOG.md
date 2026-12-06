@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.11 (6 December 2026)
+
+- The log now records how a crossing went: how soon the first move arrived, how many reports came and the longest wait between them, on both computers. This is to find why the pointer can stick at the edge on arriving at the laptop.
+- Wording: "Incorrect PIN", "Too many incorrect numbers" and "has stopped responding" replace "Wrong PIN", "Too many wrong numbers" and "has gone quiet".
+
 ## 2.6.10 (22 November 2026)
 
 - A container, virtual machine or VPN tunnel starting or stopping no longer makes Flow drop a working link. Only a change to this computer's own network addresses, or waking from sleep, does.

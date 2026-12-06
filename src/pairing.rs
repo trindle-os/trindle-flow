@@ -157,12 +157,12 @@ pub fn missed_into(cfg: &mut config::Config) -> String {
     let Some(code) = fresh else {
         unpair_into(cfg);
         page::set_field(cfg, page::USE, "");
-        return "Pairing stopped after too many wrong numbers. Pick the computer again to start over.".into();
+        return "Pairing stopped after too many incorrect numbers. Pick the computer again to start over.".into();
     };
     cfg.set(key::PAIR_CODE, json!(code));
     cfg.set(key::PAIR_MISSES, json!(0));
     cfg.set(key::PAIR_NUMBERS, json!(numbers));
-    format!("Too many wrong numbers, so the number has changed to {code}. Type that on the other computer.")
+    format!("Too many incorrect numbers, so the number has changed to {code}. Type it on the other computer.")
 }
 
 pub fn missed() -> (config::Config, String) {

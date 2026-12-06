@@ -34,7 +34,7 @@ struct Shared {
     clipboard: clipboard::Watcher,
     identity_changed: AtomicBool,
     trouble: Mutex<String>,
-    walked: std::sync::atomic::AtomicU64,
+    crossing: Mutex<Crossing>,
 }
 
 impl Shared {
@@ -87,7 +87,7 @@ pub fn run(running: Arc<AtomicBool>, log: Log) -> Result<(), crate::Stop> {
         clipboard,
         identity_changed: AtomicBool::new(false),
         trouble: Mutex::new(String::new()),
-        walked: std::sync::atomic::AtomicU64::new(0),
+        crossing: Mutex::new(Crossing::default()),
     });
     let seeker = Arc::new(seeker);
     pass_on(&me, copied_rx);
@@ -163,7 +163,7 @@ fn stay_linked(me: &Arc<Shared>, seeker: &Arc<Option<Seeker>>, running: &AtomicB
             return Err(crate::Stop::Gone);
         }
         if let Some(link) = me.link().filter(|l| l.quiet_for() > SILENCE) {
-            (me.log)("the other computer has gone quiet".into());
+            (me.log)("the other computer has stopped responding".into());
             link.close();
         }
         if me.link().is_none() {
@@ -554,7 +554,7 @@ fn dispatch(me: &Shared, link: &Arc<Link>, kind: u8, body: Vec<u8>) {
     match kind {
         proto::INPUT => {
             let events = proto::unpack_events(&body);
-            me.walked.fetch_add(travelled(&events), Ordering::Relaxed);
+            me.crossing.lock().unwrap_or_else(|e| e.into_inner()).input(Instant::now(), travelled(&events));
             replay(me, &events);
         }
         proto::ENTER => {
@@ -562,12 +562,13 @@ fn dispatch(me: &Shared, link: &Arc<Link>, kind: u8, body: Vec<u8>) {
             if let (Some(x), Some(y), Some(remote)) = (at["x"].as_i64(), at["y"].as_i64(), &me.remote) {
                 let screens = screen::recent().unwrap_or_else(|| screen::fallback(&me.cfg()));
                 remote.place(x as i32, y as i32, &screens);
-                me.walked.store(0, Ordering::Relaxed);
+                *me.crossing.lock().unwrap_or_else(|e| e.into_inner()) = Crossing::entered(Instant::now());
                 (me.log)(format!("pointer arrived: placed at ({x}, {y}) among screens {:?}", screens.bounds()));
             }
         }
         proto::LEAVE => {
-            (me.log)(format!("pointer left after moving {} points here", me.walked.swap(0, Ordering::Relaxed)));
+            let said = std::mem::take(&mut *me.crossing.lock().unwrap_or_else(|e| e.into_inner())).report();
+            (me.log)(format!("pointer left after {said}"));
             if let Some(remote) = &me.remote {
                 remote.release_all();
             }
@@ -617,6 +618,40 @@ fn unlock_asked(me: &Shared, link: &Arc<Link>, mut body: Vec<u8>) {
         UNLOCKING.store(false, Ordering::Release);
         link.send(proto::pack_json(proto::UNLOCKED, &answer.to_json()), Urgency::Needed);
     });
+}
+
+#[derive(Default)]
+struct Crossing {
+    entered: Option<Instant>,
+    last: Option<Instant>,
+    first_ms: Option<u128>,
+    longest_ms: u128,
+    reports: u32,
+    points: u64,
+}
+
+impl Crossing {
+    fn entered(at: Instant) -> Crossing {
+        Crossing { entered: Some(at), last: Some(at), ..Crossing::default() }
+    }
+
+    fn input(&mut self, at: Instant, points: u64) {
+        self.points += points;
+        if points == 0 {
+            return;
+        }
+        self.reports += 1;
+        if let (Some(entered), Some(last)) = (self.entered, self.last) {
+            self.first_ms.get_or_insert_with(|| at.saturating_duration_since(entered).as_millis());
+            self.longest_ms = self.longest_ms.max(at.saturating_duration_since(last).as_millis());
+        }
+        self.last = Some(at);
+    }
+
+    fn report(&self) -> String {
+        let first = self.first_ms.map_or("never".to_string(), |m| format!("{m} ms"));
+        format!("moving {} points here in {} reports, first one {first} after arriving, longest wait between reports {} ms", self.points, self.reports, self.longest_ms)
+    }
 }
 
 fn travelled(events: &[Event]) -> u64 {
@@ -689,6 +724,23 @@ mod tests {
     }
 
     #[test]
+    fn a_visit_says_how_soon_the_first_move_came_and_the_longest_wait() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut c = Crossing::entered(start);
+        c.input(at(300), 5);
+        c.input(at(350), 0);
+        c.input(at(400), 7);
+        c.input(at(1000), 2);
+        let r = c.report();
+        assert!(r.contains("14 points"), "{r}");
+        assert!(r.contains("in 3 reports"), "{r}");
+        assert!(r.contains("first one 300 ms after arriving"), "{r}");
+        assert!(r.contains("longest wait between reports 600 ms"), "{r}");
+        assert!(Crossing::default().report().contains("first one never"));
+    }
+
+    #[test]
     fn the_typed_address_and_the_last_one_used_are_both_tried_local_network_first() {
         let mut cfg = Config(config::defaults());
         assert!(hosts(&cfg, &[]).is_empty());
@@ -742,7 +794,7 @@ mod tests {
             clipboard: clipboard::Watcher::new(mpsc::channel().0, &log),
             identity_changed: AtomicBool::new(false),
             trouble: Mutex::new(String::new()),
-            walked: std::sync::atomic::AtomicU64::new(0),
+            crossing: Mutex::new(Crossing::default()),
         };
         assert!(may_greet(&me, None, "10.0.0.2", "bb").unwrap_err().contains("Desk is not the computer it was"));
         assert_eq!(me.cfg().str(key::SERVER_FINGERPRINT), "aa");

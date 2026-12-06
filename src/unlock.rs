@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn answers_cross_the_link_and_keep_their_words() {
-        let refused = Answer::no("Wrong PIN. 4 tries left.");
+        let refused = Answer::no("Incorrect PIN. 4 tries left.");
         assert_eq!(Answer::from_json(&refused.to_json()), refused);
         assert_eq!(Answer::from_json(&Answer::done().to_json()), Answer::done());
         assert!(!Answer::from_json(&Value::Null).done);
@@ -263,11 +263,11 @@ mod tests {
     fn the_running_part_hands_the_pin_on_and_says_the_answer() {
         let _home = config::tests::TestHome::new();
         let listening = listen(
-            |id, pin| if id == "laptop" && pin.as_str() == "0429" { Answer::done() } else { Answer::no("Wrong PIN. 4 tries left.") },
+            |id, pin| if id == "laptop" && pin.as_str() == "0429" { Answer::done() } else { Answer::no("Incorrect PIN. 4 tries left.") },
             std::sync::Arc::new(|_| {}),
         );
         assert_eq!(hand_over("laptop", &Pin::new("0429".into()).unwrap()), Ok(Answer::done()));
-        assert_eq!(hand_over("laptop", &Pin::new("1111".into()).unwrap()).unwrap().words, "Wrong PIN. 4 tries left.");
+        assert_eq!(hand_over("laptop", &Pin::new("1111".into()).unwrap()).unwrap().words, "Incorrect PIN. 4 tries left.");
         drop(listening);
         assert!(hand_over("laptop", &Pin::new("0429".into()).unwrap()).is_err());
         let _again = listen(|_, _| Answer::done(), std::sync::Arc::new(|_| {}));

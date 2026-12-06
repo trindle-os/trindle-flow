@@ -19,14 +19,19 @@ pub(super) struct Away {
     push_at: f64,
     walked: f64,
     returned_push: f64,
+    born: f64,
+    first_at: Option<f64>,
+    last_at: f64,
+    longest_gap: f64,
+    moves: u32,
     rest: (f64, f64),
     wheel: [f64; 2],
 }
 
 impl Away {
-    pub(super) fn new(side: Side, along: f64, layout: Layout) -> Away {
+    pub(super) fn new(side: Side, along: f64, layout: Layout, now: f64) -> Away {
         let (x, y) = layout.landing(side, along, INSET);
-        Away { x, y, layout, side, push: 0.0, push_at: 0.0, walked: 0.0, returned_push: 0.0, rest: (0.0, 0.0), wheel: [0.0; 2] }
+        Away { x, y, layout, side, push: 0.0, push_at: 0.0, walked: 0.0, returned_push: 0.0, born: now, first_at: None, last_at: now, longest_gap: 0.0, moves: 0, rest: (0.0, 0.0), wheel: [0.0; 2] }
     }
 
     fn home(&self) -> Side {
@@ -45,6 +50,10 @@ impl Away {
         };
         let (pressing, sent) = if at_home_edge { (pressing, sent) } else { (0.0, (dx, dy)) };
         self.walked += sent.0.hypot(sent.1);
+        self.moves += 1;
+        self.first_at.get_or_insert(now);
+        self.longest_gap = self.longest_gap.max(now - self.last_at);
+        self.last_at = now;
         self.x = x;
         self.y = y;
         let mut events = Vec::new();
@@ -81,7 +90,11 @@ impl Away {
     }
 
     pub(super) fn report(&self) -> String {
-        format!("at ({:.0}, {:.0}), moved {:.0} points there, push counted {:.0} of {RETURN_PUSH:.0}", self.x, self.y, self.walked, self.returned_push)
+        let first = self.first_at.map_or("never".to_string(), |t| format!("{:.0} ms", (t - self.born) * 1000.0));
+        format!(
+            "at ({:.0}, {:.0}), moved {:.0} points there in {} reports, first one {first} after landing, longest wait between reports {:.0} ms, push counted {:.0} of {RETURN_PUSH:.0}",
+            self.x, self.y, self.walked, self.moves, self.longest_gap * 1000.0, self.returned_push
+        )
     }
 
     fn touching_home(&self) -> bool {
@@ -120,7 +133,7 @@ mod tests {
     fn the_pointer_lands_just_inside_the_edge_facing_this_computer() {
         let one = Layout::single(1280, 720);
         let at = |side, along| {
-            let a = Away::new(side, along, one.clone());
+            let a = Away::new(side, along, one.clone(), 0.0);
             (a.x as i32, a.y as i32)
         };
         assert_eq!(at(Side::Right, 0.5), (8, 360));
@@ -131,7 +144,7 @@ mod tests {
 
     #[test]
     fn moves_are_sent_whole_and_a_nudge_home_comes_home() {
-        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720));
+        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720), 0.0);
         let (sent, home) = a.step(10.4, -0.3, 0.0);
         assert_eq!((sent, home), (vec![(EV_REL, REL_X, 10)], false));
         let (sent, _) = a.step(0.2, -0.3, 0.01);
@@ -142,13 +155,13 @@ mod tests {
         assert_eq!(a.step(-10.0, 0.0, 0.03), (vec![], false));
         assert_eq!(a.step(-10.0, 1.0, 0.04), (vec![(EV_REL, REL_Y, 1)], true));
         assert!((a.along_home() - 360.4 / 719.0).abs() < 1e-9);
-        let mut b = Away::new(Side::Right, 0.5, Layout::single(1280, 720));
+        let mut b = Away::new(Side::Right, 0.5, Layout::single(1280, 720), 0.0);
         assert!(b.step(-200.0, 0.0, 0.0).1);
     }
 
     #[test]
     fn sliding_along_the_edge_facing_home_never_comes_home() {
-        let mut a = Away::new(Side::Bottom, 0.5, Layout::single(1280, 720));
+        let mut a = Away::new(Side::Bottom, 0.5, Layout::single(1280, 720), 0.0);
         a.step(0.0, -100.0, 0.0);
         for i in 0..100 {
             let drift = if i % 3 == 0 { -2.0 } else { 0.0 };
@@ -160,8 +173,20 @@ mod tests {
     }
 
     #[test]
+    fn the_report_says_how_long_the_first_move_took_and_the_longest_wait() {
+        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720), 10.0);
+        a.step(5.0, 0.0, 10.4);
+        a.step(5.0, 0.0, 10.5);
+        a.step(5.0, 0.0, 11.0);
+        let r = a.report();
+        assert!(r.contains("3 reports"), "{r}");
+        assert!(r.contains("first one 400 ms after landing"), "{r}");
+        assert!(r.contains("longest wait between reports 500 ms"), "{r}");
+    }
+
+    #[test]
     fn the_report_says_how_far_it_moved_and_the_push_that_sent_it_home() {
-        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720));
+        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720), 0.0);
         a.step(30.0, 0.0, 0.0);
         a.step(0.0, 40.0, 0.1);
         assert!(a.report().contains("moved 70 points"), "{}", a.report());
@@ -178,18 +203,37 @@ mod tests {
         Layout::new([Rect { x: 1290, y: 0, w: 1920, h: 1080 }, Rect { x: 3210, y: 0, w: 1289, h: 859 }])
     }
 
+    #[test]
+    fn small_moves_away_from_the_entry_edge_are_never_swallowed() {
+        for side in [Side::Left, Side::Right] {
+            let mut a = Away::new(side, 0.5, laptop(), 0.0);
+            let inward = if side == Side::Left { -1.0 } else { 1.0 };
+            let (mut sent_x, mut first) = (0, None);
+            for i in 0..300 {
+                let (events, home) = a.step(0.4 * inward, 0.1, 0.002 * f64::from(i));
+                assert!(!home, "{side:?} step {i}");
+                for e in events.iter().filter(|e| e.1 == REL_X) {
+                    sent_x += e.2;
+                    first.get_or_insert(i);
+                }
+            }
+            assert!(first.is_some_and(|i| i <= 3), "{side:?} first move at step {first:?}");
+            assert_eq!(sent_x, (120.0 * inward) as i32, "{side:?}");
+        }
+    }
+
     fn pushes_home(a: &mut Away, dx: f64, dy: f64) -> Option<usize> {
         (0..20).find(|i| a.step(dx, dy, 0.01 * *i as f64).1)
     }
 
     #[test]
     fn an_empty_margin_is_no_travel_going_in_and_none_coming_back() {
-        let mut a = Away::new(Side::Right, 0.5, laptop());
+        let mut a = Away::new(Side::Right, 0.5, laptop(), 0.0);
         assert_eq!((a.x, a.y), (1298.0, 540.0));
         let (sent, home) = a.step(-5000.0, 0.0, 0.0);
         assert_eq!((a.x, home), (1290.0, true));
         assert_eq!(sent, vec![(EV_REL, REL_X, -8)]);
-        let mut b = Away::new(Side::Right, 0.5, laptop());
+        let mut b = Away::new(Side::Right, 0.5, laptop(), 0.0);
         b.step(-20.0, 0.0, 0.0);
         assert!(b.touching_home());
         assert!(pushes_home(&mut b, -4.0, 0.0).is_some_and(|n| n <= 4));
@@ -197,16 +241,16 @@ mod tests {
 
     #[test]
     fn scaled_screens_count_in_points_and_a_short_screen_is_left_by_its_own_edge() {
-        let mut a = Away::new(Side::Left, 0.5, laptop());
+        let mut a = Away::new(Side::Left, 0.5, laptop(), 0.0);
         assert_eq!((a.x, a.y), (4490.0, 540.0));
         assert!(pushes_home(&mut a, 6.0, 0.0).is_some_and(|n| n <= 4));
-        let mut b = Away::new(Side::Left, 0.5, laptop());
+        let mut b = Away::new(Side::Left, 0.5, laptop(), 0.0);
         for _ in 0..40 {
             b.step(-100.0, 0.0, 0.0);
         }
         assert_eq!(b.x, 1290.0);
         assert!(!b.step(60.0, 0.0, 1.0).1);
-        let mut c = Away::new(Side::Left, 1.0, laptop());
+        let mut c = Away::new(Side::Left, 1.0, laptop(), 0.0);
         assert_eq!((c.x, c.y), (3201.0, 1079.0));
         assert!(pushes_home(&mut c, 6.0, 0.0).is_some_and(|n| n <= 4));
     }
@@ -215,13 +259,13 @@ mod tests {
     fn stacked_screens_come_in_at_the_top_or_bottom_and_leave_by_the_same_edge() {
         use crate::layout::Rect;
         let stacked = Layout::new([Rect { x: 0, y: 0, w: 1920, h: 1080 }, Rect { x: 0, y: 1080, w: 1280, h: 1024 }]);
-        let mut below = Away::new(Side::Bottom, 0.5, stacked.clone());
+        let mut below = Away::new(Side::Bottom, 0.5, stacked.clone(), 0.0);
         assert_eq!((below.x, below.y), (960.0, 8.0));
         assert!(pushes_home(&mut below, 0.0, -6.0).is_some_and(|n| n <= 4));
-        let mut above = Away::new(Side::Top, 0.9, stacked.clone());
+        let mut above = Away::new(Side::Top, 0.9, stacked.clone(), 0.0);
         assert_eq!((above.x, above.y), (1727.0, 1071.0));
         assert!(pushes_home(&mut above, 0.0, 6.0).is_some_and(|n| n <= 4));
-        let mut mid = Away::new(Side::Bottom, 0.1, stacked);
+        let mut mid = Away::new(Side::Bottom, 0.1, stacked, 0.0);
         for _ in 0..60 {
             assert!(!mid.step(0.0, 40.0, 0.0).1);
         }
@@ -232,12 +276,12 @@ mod tests {
     fn a_screen_shorter_than_its_neighbour_does_not_end_the_push_early() {
         use crate::layout::Rect;
         let uneven = Layout::new([Rect { x: 0, y: 0, w: 1000, h: 800 }, Rect { x: 1000, y: 0, w: 1000, h: 500 }]);
-        let mut a = Away::new(Side::Left, 0.0, uneven.clone());
+        let mut a = Away::new(Side::Left, 0.0, uneven.clone(), 0.0);
         a.x = 990.0;
         a.y = 300.0;
         assert!(!a.step(20.0, 0.0, 0.0).1);
         assert_eq!(a.x, 1010.0);
-        let mut b = Away::new(Side::Left, 0.0, uneven);
+        let mut b = Away::new(Side::Left, 0.0, uneven, 0.0);
         b.x = 990.0;
         b.y = 700.0;
         assert!(pushes_home(&mut b, 8.0, 0.0).is_some_and(|n| n <= 4));

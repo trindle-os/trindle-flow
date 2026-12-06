@@ -78,7 +78,7 @@ The PIN is the one you set for the lock screen on the locked computer. You
 type it in Trindle's own box. It goes over Flow's link to the locked
 computer and nowhere else. Flow never saves, logs or prints it.
 
-The locked computer checks the PIN itself. After five wrong tries, only the
+The locked computer checks the PIN itself. After five incorrect attempts, only the
 password unlocks it. The PIN only works for as long after locking as that
 computer's Settings allow.
 
@@ -101,7 +101,7 @@ this one** to start pairing.
 computer, under **Number that computer shows**.
 
 **"The number you typed ... did not match."** Type it again on the controlling
-computer. After three wrong tries the number changes, so read it again.
+computer. After three incorrect attempts the number changes, so read it again.
 After three numbers, Flow stops asking. Pick the computer again to start
 over.
 
@@ -150,7 +150,7 @@ and removes the part that arrived. Nothing is pasted.
 - "No PIN set.": set a PIN for the lock screen on that computer.
 - "PIN time is over.": too long has passed since it locked, so use the
   password there.
-- "Wrong PIN." with the tries left: type it again.
+- "Incorrect PIN." with the tries left: type it again.
 - "Too many tries.": only the password unlocks it now.
 - "Flow cannot unlock this computer with this version of Trindle.": update Trindle
   and install Flow from Apps.

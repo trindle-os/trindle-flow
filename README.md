@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.png" alt="Flow: the Flow mark, the name, the words one mouse and keyboard for two computers, and the chips mouse and keyboard, clipboard and files" width="100%"></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-2.6.10-fbc711?style=flat-square&labelColor=111827" alt="Version 2.6.10">
+<img src="https://img.shields.io/badge/version-2.6.11-fbc711?style=flat-square&labelColor=111827" alt="Version 2.6.11">
 <img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-8aa0c8?style=flat-square&labelColor=111827" alt="Licence GPL 3.0 or later">
 <img src="https://img.shields.io/badge/installed%20from-Trindle%20Apps-fbc711?style=flat-square&labelColor=111827" alt="Installed from Trindle Apps">
 <img src="https://img.shields.io/badge/cloud-none-8aa0c8?style=flat-square&labelColor=111827" alt="Cloud: none">
@@ -77,7 +77,7 @@ the PIN over its own link to the locked computer and nowhere else. Once the
 PIN has been tried, Flow wipes its own copies as far as it can.
 
 The locked computer's Trindle checks the PIN and counts the tries. After
-five wrong tries, only the password unlocks it. To start, choose "Unlock" and
+five incorrect attempts, only the password unlocks it. To start, choose "Unlock" and
 the computer's name in Flow's ring menu. Trindle then shows the PIN box.
 
 ## What it does
@@ -166,7 +166,7 @@ The link between the two computers uses TLS 1.3 only, and each side pins the
 other's certificate. Pairing uses SPAKE2 over the four-digit number, tied to
 that link. So the number is never sent, and nobody in between can learn it.
 They can't test guesses away from the connection either, because each try
-allows one guess. After three wrong tries the number changes. After three
+allows one guess. After three incorrect attempts the number changes. After three
 numbers, asking stops until you pick the computer again. Each controlled
 computer gets a key of its own. Flow lets in only private, link-local,
 loopback and Tailscale addresses. The PIN is never written down, logged or

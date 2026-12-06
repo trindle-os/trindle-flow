@@ -9,7 +9,7 @@
 
   <interface name="trindle_unlock_v1" version="1">
     <description summary="the one way Flow unlocks the screen">
-      The compositor checks the PIN itself and keeps count of wrong tries.
+      The compositor checks the PIN itself and keeps count of incorrect attempts.
     </description>
 
     <request name="destroy" type="destructor">

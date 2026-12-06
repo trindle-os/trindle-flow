@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 // Said by the locked computer's Trindle, not by Flow.
-const FROM_TRINDLE: [&str; 5] = ["Not locked.", "No PIN set.", "PIN time is over.", "Wrong PIN.", "Too many tries."];
+const FROM_TRINDLE: [&str; 5] = ["Not locked.", "No PIN set.", "PIN time is over.", "Incorrect PIN.", "Too many tries."];
 
 fn sources(dir: &Path, all: &mut String) {
     for entry in fs::read_dir(dir).unwrap() {

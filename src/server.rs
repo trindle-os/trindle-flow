@@ -550,7 +550,7 @@ impl Server {
             }
             return;
         };
-        let away = Away::new(side, along, peer.layout.clone());
+        let away = Away::new(side, along, peer.layout.clone(), self.now());
         peer.link.touch();
         peer.link.send(proto::pack_json(proto::ENTER, &json!({"x": away.x as i32, "y": away.y as i32})), Urgency::Needed);
         self.log(format!("pointer moved to {}: left this screen {:.0}% along its edge, landed at ({}, {}) among screens {:?}", peer.name, along * 100.0, away.x as i32, away.y as i32, peer.layout.bounds()));
@@ -604,7 +604,7 @@ impl Server {
         let why = if !peer.link.alive() {
             "is not keeping up"
         } else if peer.link.quiet_for() > SILENCE {
-            "has gone quiet"
+            "has stopped responding"
         } else {
             return;
         };
@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn scrolling_goes_as_whole_wheel_clicks() {
-        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720));
+        let mut a = Away::new(Side::Right, 0.5, Layout::single(1280, 720), 0.0);
         assert_eq!(a.scroll(0, 15.0, 120), Some((EV_REL, REL_WHEEL, -1)));
         assert_eq!(a.scroll(0, -7.5, 0), None);
         assert_eq!(a.scroll(0, -7.5, 0), Some((EV_REL, REL_WHEEL, 1)));
